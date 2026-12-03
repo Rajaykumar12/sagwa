@@ -183,3 +183,33 @@ def test_rootcause_cli_reports_the_cause_and_writes_json(stored_runs, tmp_path):
 def test_rootcause_cli_rejects_an_unknown_run():
     result = CliRunner().invoke(app, ["rootcause", "--run-id", "nope"])
     assert result.exit_code == 1 and "Unknown run id" in result.output
+
+
+def test_tool_selection_cites_overlapping_tool_config(tmp_path):
+    from sagwa.rootcause import root_causes
+
+    dataset = tmp_path / "set.jsonl"
+    dataset.write_text(json.dumps({
+        "id": "c1", "input": "q", "task_type": "agentic", "expected_tools": ["corpus_search"],
+        "success_criteria": {"required_tools": ["corpus_search"]},
+    }) + "\n")
+    with get_session() as session:
+        run = Run(
+            sagwa_git_sha="t", target_name="v2", model="m", dataset_path=str(dataset), dataset_sha256="x",
+            target_config_json={"tools": {
+                "search": "Look up information about Brindle Home.",
+                "lookup": "Look up information about Brindle Home.",
+            }},
+        )
+        session.add(run)
+        session.flush()
+        result = Result(run_id=run.id, case_id="c1", input="q", output="a", latency_ms=1)
+        session.add(result)
+        session.flush()
+        session.add(TraceStep(result_id=result.id, seq=0, step_type="tool", name="order_db", metadata_json={}))
+        run_id = run.id
+
+    with get_session() as session:
+        causes = root_causes(session, run_id)
+    assert len(causes) == 1 and causes[0].category == "TOOL_SELECTION"
+    assert any("overlapping tool descriptions in config: lookup, search" in e for e in causes[0].evidence)

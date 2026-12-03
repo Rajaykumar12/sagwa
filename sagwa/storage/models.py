@@ -37,6 +37,7 @@ class Run(Base):
     dataset_path: Mapped[str] = mapped_column(String)
     dataset_sha256: Mapped[str] = mapped_column(String)
     prompt_version: Mapped[str | None] = mapped_column(String, nullable=True)
+    target_config_json: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
     seed: Mapped[int | None] = mapped_column(Integer, nullable=True)
 

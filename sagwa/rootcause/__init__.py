@@ -79,7 +79,26 @@ def _agent_names(run: AgentRun) -> set[str]:
     return {s.name for s in run.trajectory if s.step_type == "agent"}
 
 
-def diagnose_case(case: GoldenCase, run: AgentRun, baseline: AgentRun | None = None) -> CaseDiagnosis | None:
+def _overlapping_tool_evidence(target_config: dict | None) -> list[str]:
+    tools_cfg = (target_config or {}).get("tools")
+    if not isinstance(tools_cfg, dict) or len(tools_cfg) < 2:
+        return []
+    by_desc: dict[str, list[str]] = {}
+    for name, desc in tools_cfg.items():
+        by_desc.setdefault(str(desc).strip(), []).append(name)
+    return [
+        f"overlapping tool descriptions in config: {', '.join(sorted(names))} share {desc!r}"
+        for desc, names in by_desc.items()
+        if len(names) > 1
+    ]
+
+
+def diagnose_case(
+    case: GoldenCase,
+    run: AgentRun,
+    baseline: AgentRun | None = None,
+    target_config: dict | None = None,
+) -> CaseDiagnosis | None:
     """`None` when the case succeeded (or has no success criteria)."""
     if case.success_criteria is None:
         return None
@@ -119,8 +138,10 @@ def diagnose_case(case: GoldenCase, run: AgentRun, baseline: AgentRun | None = N
     if {"required_tools", "forbidden_tools"} & set(failed) or (accuracy is not None and accuracy < _ACCURACY_FLOOR) \
             or dropped:
         used = sorted({s.name for s in tools}) or ["none"]
-        fired["TOOL_SELECTION"] = [f"used {', '.join(used)}; expected {', '.join(case.expected_tools or []) or 'none'}"
-                                   + (f" (accuracy {accuracy:.2f})" if accuracy is not None else "")]
+        tool_evidence = [f"used {', '.join(used)}; expected {', '.join(case.expected_tools or []) or 'none'}"
+                         + (f" (accuracy {accuracy:.2f})" if accuracy is not None else "")]
+        tool_evidence.extend(_overlapping_tool_evidence(target_config))
+        fired["TOOL_SELECTION"] = tool_evidence
 
     if baseline is not None:
         missing = sorted(_agent_names(baseline) - _agent_names(run))
@@ -177,8 +198,10 @@ def root_causes(session, run_id: str, baseline_run_id: str | None = None,
     from sagwa.datasets import load_golden_set
     from sagwa.storage import Result, Run
 
+    run_row = session.get(Run, run_id)
     if golden_cases is None:
-        golden_cases = {c.id: c for c in load_golden_set(session.get(Run, run_id).dataset_path)}
+        golden_cases = {c.id: c for c in load_golden_set(run_row.dataset_path)}
+    target_config = run_row.target_config_json if run_row is not None else None
     baseline = {}
     if baseline_run_id is not None:
         baseline = {r.case_id: r.to_agent_run()
@@ -188,7 +211,7 @@ def root_causes(session, run_id: str, baseline_run_id: str | None = None,
         case = golden_cases.get(result.case_id)
         if case is None:
             continue
-        d = diagnose_case(case, result.to_agent_run(), baseline.get(result.case_id))
+        d = diagnose_case(case, result.to_agent_run(), baseline.get(result.case_id), target_config=target_config)
         if d is not None:
             diagnoses.append(d)
     return group_diagnoses(diagnoses)

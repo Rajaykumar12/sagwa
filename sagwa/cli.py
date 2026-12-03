@@ -165,6 +165,7 @@ def execute_run(adapter, target: str, dataset: Path, cases, concurrency: int = 5
                 dataset_path=str(dataset),
                 dataset_sha256=_dataset_sha256(dataset),
                 prompt_version=_run_prompt_version(adapter),
+                target_config_json=_run_target_config(adapter),
                 status="running",
             )
             session.add(run_row)
@@ -243,6 +244,13 @@ def _run_prompt_version(adapter: TargetAdapter) -> str | None:
     from sagwa.prompts import format_versions
 
     return format_versions(versions)
+
+
+def _run_target_config(adapter: TargetAdapter) -> dict | None:
+    """Optional duck-typed `target_config` dict (e.g. tool names/descriptions)
+    so `sagwa rootcause` can cite configuration overlaps when diagnosing."""
+    cfg = getattr(adapter, "target_config", None)
+    return cfg if isinstance(cfg, dict) and cfg else None
 
 
 @app.command()

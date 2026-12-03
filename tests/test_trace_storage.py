@@ -70,3 +70,24 @@ def test_to_agent_run_passes_an_agent_run_through_unchanged():
     run = AgentRun(answer="a", context=None, latency_ms=1, tokens=None, cost_usd=None, trajectory=list(TRAJECTORY))
     assert to_agent_run(run) is run
     assert run.step_count == 6
+
+
+def test_target_config_persists_on_run_and_v2_exposes_overlap():
+    from pathlib import Path
+
+    from sagwa.adapters.base import AdapterResult
+    from sagwa.cli import execute_run
+    from sagwa.datasets import load_golden_set
+    from sagwa.storage import Run
+
+    class _CfgAdapter:
+        name = "cfg-adapter"
+        target_config = {"tools": {"a": "same", "b": "same"}}
+
+        def run(self, case_input: str) -> AdapterResult:
+            return AdapterResult(answer="ok", context=None, latency_ms=1, tokens=1, cost_usd=None)
+
+    dataset = Path(DATASET)
+    run_id, _ = execute_run(_CfgAdapter(), "cfg", dataset, load_golden_set(dataset), concurrency=1)
+    with get_session() as session:
+        assert session.get(Run, run_id).target_config_json == {"tools": {"a": "same", "b": "same"}}

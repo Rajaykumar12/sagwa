@@ -29,6 +29,9 @@ class BrindleAgentV1:
         self.orchestrator = Orchestrator(config)
         self.prompt_versions = self.orchestrator.prompt_versions  # recorded as Run.prompt_version
         self.model_label = agents.MODEL
+        self.target_config = {
+            "tools": {t["function"]["name"]: t["function"]["description"] for t in self.orchestrator.tools}
+        }
 
     def run(self, case_input: str) -> AgentRun:
         return self.orchestrator.run(case_input)
