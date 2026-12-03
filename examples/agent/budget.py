@@ -8,7 +8,7 @@ database doesn't see (probes, other tools on the same key).
 
     python -m examples.agent.budget <worst_case_tokens>   # exit 0 = GO, 1 = STOP
 
-Counts runs of `examples.agent.adapter:*` only: the agent is the 20b user.
+Counts runs of `examples.agent.adapter:*` and `examples.crewai_agent.adapter:*`: the agents are the 20b users.
 The judge runs on `gpt-oss-120b` with its own cap and records no tokens.
 """
 import sqlite3
@@ -20,7 +20,8 @@ CAP = 170_000
 def used_last_24h(db: str = "sagwa.db") -> int:
     con = sqlite3.connect(db)
     return con.execute("""SELECT COALESCE(SUM(r.tokens), 0) FROM results r JOIN runs u ON u.id = r.run_id
-                          WHERE u.target_name LIKE 'examples.agent.adapter:%'
+                          WHERE (u.target_name LIKE 'examples.agent.adapter:%'
+                                 OR u.target_name LIKE 'examples.crewai_agent.adapter:%')
                           AND u.created_at >= datetime('now', '-24 hours')""").fetchone()[0]
 
 
