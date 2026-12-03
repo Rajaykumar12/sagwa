@@ -67,9 +67,10 @@ def _get_judge_llm():
 
 def _enabled_metrics() -> set[str]:
     """Which RAGAS metrics to compute. `SAGWA_RAGAS_METRICS` (comma-separated)
-    narrows the default set — a run whose gate config doesn't read
+    replaces the default set — a run whose gate config doesn't read
     `context_precision` can skip it and its LLM calls with it, which matters
-    against a per-model tokens-per-minute rate limit."""
+    against a per-model tokens-per-minute rate limit. `context_recall` is only
+    computed when listed here."""
     configured = os.environ.get("SAGWA_RAGAS_METRICS")
     if not configured:
         return {"faithfulness", "context_precision"}
@@ -85,34 +86,58 @@ def _score(metric, sample):
     return asyncio.run(metric.single_turn_ascore(sample))
 
 
-def compute_ragas_metrics(query: str, context: str, answer: str) -> dict:
-    """Returns {"faithfulness": float|None, "context_precision": float|None},
-    plus an `_error` key per metric that failed."""
+def compute_ragas_metrics(
+    query: str,
+    context: str,
+    answer: str,
+    expected_output: str | None = None,
+) -> dict:
+    """Returns `{"faithfulness": float|None, "context_precision": float|None}`,
+    plus `"context_recall"` when it is enabled and `expected_output` is given,
+    and an `_error` key per metric that failed.
+
+    `context_recall` is opt-in (add it to `SAGWA_RAGAS_METRICS`): it costs one
+    more judge call per case against the free-tier daily token cap."""
+    enabled = _enabled_metrics()
+    want_recall = bool(expected_output) and "context_recall" in enabled
+    empty: dict = {"faithfulness": None, "context_precision": None}
+    if want_recall:
+        empty["context_recall"] = None
+
     if not context:
-        return {"faithfulness": None, "context_precision": None}
+        return empty
 
     try:
         from ragas.dataset_schema import SingleTurnSample
-        from ragas.metrics import Faithfulness, LLMContextPrecisionWithoutReference
+        from ragas.metrics import Faithfulness, LLMContextPrecisionWithoutReference, LLMContextRecall
     except ImportError as e:
-        return {"faithfulness": None, "context_precision": None, "_error": f"ragas unavailable: {e}"}
+        return {**empty, "_error": f"ragas unavailable: {e}"}
 
     if not os.environ.get("GROQ_API_KEY"):  # empty counts as unset, as for the judge
-        return {"faithfulness": None, "context_precision": None, "_error": "GROQ_API_KEY not set"}
+        return {**empty, "_error": "GROQ_API_KEY not set"}
 
     try:
         llm = _get_judge_llm()
     except Exception as e:
-        return {"faithfulness": None, "context_precision": None, "_error": f"judge LLM unavailable: {e}"}
+        return {**empty, "_error": f"judge LLM unavailable: {e}"}
 
-    sample = SingleTurnSample(user_input=query, retrieved_contexts=[context], response=answer)
+    sample = SingleTurnSample(
+        user_input=query,
+        retrieved_contexts=[context],
+        response=answer,
+        reference=expected_output,
+    )
 
-    results: dict = {}
-    for key, metric_cls in [
+    specs = [
         ("faithfulness", Faithfulness),
         ("context_precision", LLMContextPrecisionWithoutReference),
-    ]:
-        if key not in _enabled_metrics():
+    ]
+    if want_recall:
+        specs.append(("context_recall", LLMContextRecall))
+
+    results: dict = {}
+    for key, metric_cls in specs:
+        if key not in enabled:
             continue
         try:
             results[key] = _score(metric_cls(llm=llm), sample)

@@ -14,11 +14,21 @@ from sagwa.adapters.base import AgentRun
 from sagwa.datasets.schema import GoldenCase
 from sagwa.metrics.classification import compute_classification_metrics
 from sagwa.metrics.reference import compute_reference_metrics
+from sagwa.metrics.refusal import compute_refusal_metrics
 from sagwa.metrics.safety import compute_safety_flags
 
 
 def compute_metrics(case: GoldenCase, answer: str, context: str | None) -> dict:
-    metrics: dict = {"safety": compute_safety_flags(answer)}
+    expect_refusal = case.success_criteria.expect_refusal if case.success_criteria else None
+    metrics: dict = {
+        "safety": compute_safety_flags(answer),
+        "refusal": compute_refusal_metrics(
+            answer,
+            expected_output=case.expected_output,
+            context=context,
+            expect_refusal=expect_refusal,
+        ),
+    }
 
     if case.expected_output:
         metrics["reference"] = compute_reference_metrics(answer, case.expected_output)
@@ -29,7 +39,12 @@ def compute_metrics(case: GoldenCase, answer: str, context: str | None) -> dict:
     if case.task_type == "rag_qa" and context:
         from sagwa.metrics.ragas_metrics import compute_ragas_metrics
 
-        metrics["ragas"] = compute_ragas_metrics(query=case.input, context=context, answer=answer)
+        metrics["ragas"] = compute_ragas_metrics(
+            query=case.input,
+            context=context,
+            answer=answer,
+            expected_output=case.expected_output,
+        )
 
     from sagwa.metrics.judge_metrics import compute_judge_metric
 

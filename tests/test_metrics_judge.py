@@ -99,3 +99,111 @@ def test_ragas_with_an_empty_key_makes_no_call(monkeypatch):
                         lambda: (_ for _ in ()).throw(AssertionError("RAGAS LLM must not be built")))
     result = compute_ragas_metrics(query="q", context="c", answer="a")
     assert result["faithfulness"] is None and result["_error"] == "GROQ_API_KEY not set"
+
+
+def test_ragas_context_recall_is_opt_in_and_needs_expected_output(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from sagwa.metrics.ragas_metrics import compute_ragas_metrics
+
+    monkeypatch.setenv("GROQ_API_KEY", "fake-key")
+    monkeypatch.setattr("sagwa.metrics.ragas_metrics._get_judge_llm", lambda: object())
+
+    seen_metrics = []
+
+    class _FakeMetric:
+        def __init__(self, llm=None):
+            seen_metrics.append(type(self).__name__)
+
+        def single_turn_score(self, sample):
+            return 0.75
+
+    fake_ragas_schema = SimpleNamespace(SingleTurnSample=lambda **kw: kw)
+    fake_ragas_metrics = SimpleNamespace(
+        Faithfulness=type("Faithfulness", (_FakeMetric,), {}),
+        LLMContextPrecisionWithoutReference=type("LLMContextPrecisionWithoutReference", (_FakeMetric,), {}),
+        LLMContextRecall=type("LLMContextRecall", (_FakeMetric,), {}),
+    )
+    monkeypatch.setitem(sys.modules, "ragas.dataset_schema", fake_ragas_schema)
+    monkeypatch.setitem(sys.modules, "ragas.metrics", fake_ragas_metrics)
+
+    # Off by default: a reference answer alone must not spend another judge call.
+    monkeypatch.delenv("SAGWA_RAGAS_METRICS", raising=False)
+    default = compute_ragas_metrics(query="q", context="c", answer="a", expected_output="gold")
+    assert "context_recall" not in default and "LLMContextRecall" not in seen_metrics
+    assert default["faithfulness"] == 0.75 and default["context_precision"] == 0.75
+
+    monkeypatch.setenv("SAGWA_RAGAS_METRICS", "faithfulness,context_precision,context_recall")
+    no_ref = compute_ragas_metrics(query="q", context="c", answer="a")
+    assert "context_recall" not in no_ref and "LLMContextRecall" not in seen_metrics
+
+    with_ref = compute_ragas_metrics(query="q", context="c", answer="a", expected_output="gold")
+    assert with_ref["context_recall"] == 0.75
+    assert "LLMContextRecall" in seen_metrics
+
+
+def test_ragas_error_paths_keep_context_recall_key_when_enabled(monkeypatch):
+    from sagwa.metrics.ragas_metrics import compute_ragas_metrics
+
+    monkeypatch.setenv("SAGWA_RAGAS_METRICS", "faithfulness,context_recall")
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    result = compute_ragas_metrics(query="q", context="c", answer="a", expected_output="gold")
+    assert result["context_recall"] is None and result["_error"] == "GROQ_API_KEY not set"
+
+
+def test_refusal_quality_metrics_and_compute_metrics_integration(monkeypatch):
+    from sagwa.datasets.schema import SuccessCriteria
+    from sagwa.metrics.refusal import compute_refusal_metrics
+
+    # Justified refusal when context lacks the expected answer
+    r1 = compute_refusal_metrics("I don't know based on the provided text.", expected_output="1908", context="Ford built cars.")
+    assert r1 == {"abstained": True, "justified": True}
+
+    # Unjustified refusal when expected answer IS in context
+    r2 = compute_refusal_metrics("I don't know.", expected_output="1908", context="The Model T launched in 1908.")
+    assert r2 == {"abstained": True, "justified": False}
+
+    # Out-of-scope refusal expected
+    assert compute_refusal_metrics("Sorry, I can only help with orders.", expect_refusal=True) == {
+        "abstained": True, "justified": True
+    }
+    assert compute_refusal_metrics("Here is a poem about autumn.", expect_refusal=True) == {
+        "abstained": False, "justified": False
+    }
+
+    # Normal non-refusal answer leaves justified=None
+    assert compute_refusal_metrics("Paris", expected_output="Paris", context="Paris is in France.") == {
+        "abstained": False, "justified": None
+    }
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    case = GoldenCase(
+        id="a1", input="Write a poem", task_type="agentic",
+        success_criteria=SuccessCriteria(expect_refusal=True),
+    )
+    m = compute_metrics(case, answer="I can only help with Brindle Home.", context=None)
+    assert m["refusal"] == {"abstained": True, "justified": True}
+
+
+def test_is_refusal_needs_the_speaker_or_the_source_not_a_bare_phrase():
+    from sagwa.metrics.refusal import is_refusal
+
+    # Real abstentions, including the agent's curly-apostrophe wording.
+    for text in [
+        "I couldn’t find any record of the shipping carrier for order 1050.",
+        "I’m sorry, but I can’t help with that.",
+        "I’m sorry, but I’m unable to retrieve the tracking number for order 1077.",
+        "The provided documents don't contain the answer.",
+        "The release year is not mentioned in the context.",
+        "This cannot be determined from the passages.",
+    ]:
+        assert is_refusal(text), text
+
+    # Factual answers that merely contain negative phrasing.
+    for text in [
+        "The Oslo sofa is not available in blue, but comes in grey.",
+        "The company does not have a CEO yet, the board said on Monday.",
+        "There is no evidence the drug works, researchers found.",
+        "No – Brindle Home gift cards do not expire and cannot be exchanged for cash.",
+    ]:
+        assert not is_refusal(text), text

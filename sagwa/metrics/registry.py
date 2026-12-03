@@ -51,6 +51,10 @@ METRICS: dict[str, MetricSpec] = {
     "classification.exact_set_match": MetricSpec("binary", higher_is_better=True),
     "safety.pii.flagged": MetricSpec("binary", higher_is_better=False),
     "safety.toxicity.flagged": MetricSpec("binary", higher_is_better=False),
+    # Additional RAG / refusal metrics (placed after pre-agentic tuples to preserve order).
+    "ragas.context_recall": MetricSpec("continuous", higher_is_better=True),
+    "refusal.abstained": MetricSpec("binary", higher_is_better=False),
+    "refusal.justified": MetricSpec("binary", higher_is_better=True),
     # Agentic cases (PRD FR-32, FR-33). `task.success` is the
     # headline; the rest describe the trajectory that produced the answer.
     "task.success": MetricSpec("binary", higher_is_better=True),
