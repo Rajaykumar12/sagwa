@@ -60,11 +60,14 @@ with overview_tab:
             # `color=` groups by target only with a single y column, so each
             # measure gets its own chart with one line per target.
             for key in series:
+                # A target that never reports `key` (e.g. no tokens) is left
+                # out of that chart rather than plotted as empty rows.
+                pts = [p for p in econ_points if p[key] is not None]
                 st.line_chart(
                     {
-                        "created_at": [p["created_at"] for p in econ_points],
-                        key: [p[key] for p in econ_points],
-                        "target": [p["target_name"] for p in econ_points],
+                        "created_at": [p["created_at"] for p in pts],
+                        key: [p[key] for p in pts],
+                        "target": [p["target_name"] for p in pts],
                     },
                     x="created_at",
                     y=key,
