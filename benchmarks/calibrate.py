@@ -50,11 +50,19 @@ def _scores_path(prompt_version: str) -> Path:
 
 
 def _score_all(
-    rows: list[dict], prompt_version: str, model: str | None = None, **judge_kwargs
+    rows: list[dict],
+    prompt_version: str,
+    model: str | None = None,
+    labels_path: Path = LABELS,
+    **judge_kwargs,
 ) -> dict[str, float | None]:
     """Scores every row, caching per case so an interrupted run resumes.
     `prompt_version` names the cache, so it must change whenever `model` does."""
-    path = _scores_path(prompt_version)
+    if labels_path == LABELS:
+        path = _scores_path(prompt_version)
+    else:
+        prefix = labels_path.stem.replace("_human_labels", "")
+        path = Path(f"calibration/{prefix}_judge_scores_{prompt_version}.jsonl")
     done: dict[str, dict] = {}
     if path.exists():
         done = {s["id"]: s for s in map(json.loads, path.read_text().splitlines())}
@@ -65,7 +73,12 @@ def _score_all(
             if row["id"] in done:
                 continue
             score, rationale = score_absolute_with_rationale(
-                llm_call, query=row["prompt"], answer=row["response"], **judge_kwargs
+                llm_call,
+                query=row["prompt"],
+                answer=row["response"],
+                expected=row.get("expected_output"),
+                context=row.get("context"),
+                **judge_kwargs,
             )
             done[row["id"]] = {"id": row["id"], "judge_score": score, "rationale": rationale}
             out.write(json.dumps(done[row["id"]]) + "\n")
@@ -111,21 +124,25 @@ def main() -> None:
     parser.add_argument("--model", default=None,
                         help="judge model (default: SAGWA_JUDGE_MODEL, else the harness default); "
                              "both judges use it, so FR-15a still isolates the prompt")
+    parser.add_argument("--labels", type=Path, default=LABELS,
+                        help="human-labeled JSONL (supports optional expected_output and context fields)")
     parser.add_argument("--holdout-only", action="store_true",
                         help="score only the held-out half: half the cost, no tune-half report")
     args = parser.parse_args()
     load_dotenv()
 
-    rows = [json.loads(line) for line in LABELS.read_text().splitlines()]
+    rows = [json.loads(line) for line in args.labels.read_text().splitlines()]
     tune, holdout = _split(rows)
     print(f"{len(rows)} labels -> tune={len(tune)} holdout={len(holdout)}")
 
     # A model override is part of the judge's identity: its scores get their
     # own cache and artifact, never mixed with the default model's.
     suffix = f"@{args.model.split('/')[-1]}" if args.model else ""
-    version, naive_version = JUDGE_PROMPT_VERSION + suffix, NAIVE_PROMPT_VERSION + suffix
+    label_tag = "" if args.labels == LABELS else f"-{args.labels.stem}"
+    version = JUDGE_PROMPT_VERSION + label_tag + suffix
+    naive_version = NAIVE_PROMPT_VERSION + label_tag + suffix
 
-    scores = _score_all(holdout if args.holdout_only else rows, version, model=args.model)
+    scores = _score_all(holdout if args.holdout_only else rows, version, model=args.model, labels_path=args.labels)
     if not args.holdout_only:
         print("\n=== TUNE half (iterate the prompt against this; NOT the reported number)")
         _report(tune, scores, f"{version}-tune")
@@ -136,7 +153,7 @@ def main() -> None:
         # Held-out only: FR-15a reports on the held-out half, so scoring the
         # tune half for the naive judge would spend budget on unused numbers.
         print("\n=== FR-15a baseline: naive one-line judge, same model/temperature")
-        naive = _score_all(holdout, naive_version, model=args.model,
+        naive = _score_all(holdout, naive_version, model=args.model, labels_path=args.labels,
                            rubric=NAIVE_RUBRIC, few_shot=NAIVE_FEW_SHOT)
         _report(holdout, naive, naive_version, baseline_name="naive_judge")
 
