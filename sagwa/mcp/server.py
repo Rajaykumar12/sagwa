@@ -26,12 +26,13 @@ def _tool(fn):
     agent; anything else stays a crash whose text stays on the server."""
     from sagwa.datasets import DatasetError
     from sagwa.gate import GateConfigError
+    from sagwa.judge.calibration import CalibrationRequired
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
-        except (ValueError, KeyError, FileNotFoundError, DatasetError, GateConfigError) as e:
+        except (ValueError, KeyError, FileNotFoundError, DatasetError, GateConfigError, CalibrationRequired) as e:
             raise ToolError(str(e)) from e
 
     return mcp.tool()(wrapper)
@@ -101,7 +102,12 @@ def compare_runs(baseline_run_id: str, candidate_run_id: str, gates_config: str 
 
 
 @_tool
-def check_gate(run_id: str, gates_config: str = "config/gates.yaml", baseline_run_id: str | None = None) -> dict[str, Any]:
+def check_gate(
+    run_id: str,
+    gates_config: str = "config/gates.yaml",
+    baseline_run_id: str | None = None,
+    require_calibrated_judge: bool = False,
+) -> dict[str, Any]:
     """`sagwa gate`: absolute thresholds and, with a baseline, significant regressions
     against it. `passed` is what a CI check would report."""
     from sagwa.gate import evaluate_gate, load_gate_config, load_regression_config
@@ -111,8 +117,14 @@ def check_gate(run_id: str, gates_config: str = "config/gates.yaml", baseline_ru
         _require_run(session, run_id)
         if baseline_run_id:
             _require_run(session, baseline_run_id)
-        result = evaluate_gate(session, run_id, load_gate_config(gates_config), baseline_run_id=baseline_run_id,
-                               regression_config=load_regression_config(gates_config))
+        result = evaluate_gate(
+            session,
+            run_id,
+            load_gate_config(gates_config),
+            baseline_run_id=baseline_run_id,
+            regression_config=load_regression_config(gates_config),
+            require_calibrated_judge=require_calibrated_judge,
+        )
     return result.to_dict()
 
 

@@ -319,6 +319,14 @@ def gate(
     baseline: str = typer.Option(
         None, help="Also fail on a significant regression against this baseline run id"
     ),
+    require_calibrated_judge: bool = typer.Option(
+        False,
+        "--require-calibrated-judge",
+        help="Refuse to gate if judge.score lacks a calibration record meeting --min-judge-kappa (PRD FR-15)",
+    ),
+    min_judge_kappa: float = typer.Option(
+        0.70, "--min-judge-kappa", help="Minimum Cohen's kappa required for judge.score calibration"
+    ),
     output_json: Path = typer.Option(None, "--json", help="Write machine-readable JSON here"),
 ):
     """Gate a run against configured thresholds (PRD FR-23..FR-25).
@@ -328,6 +336,8 @@ def gate(
     significantly against that run — which is the question a PR actually
     raises ("is this worse than main?", PRD G2 + G4).
     """
+    from sagwa.judge.calibration import CalibrationRequired
+
     try:
         gates = load_gate_config(config)
         regression_config = load_regression_config(config)
@@ -342,8 +352,19 @@ def gate(
         if baseline is not None and session.get(Run, baseline) is None:
             typer.echo(f"Unknown baseline run id: {baseline}")
             raise typer.Exit(1)
-        result = evaluate_gate(session, run_id, gates, baseline_run_id=baseline,
-                               regression_config=regression_config)
+        try:
+            result = evaluate_gate(
+                session,
+                run_id,
+                gates,
+                baseline_run_id=baseline,
+                regression_config=regression_config,
+                require_calibrated_judge=require_calibrated_judge,
+                min_judge_kappa=min_judge_kappa,
+            )
+        except CalibrationRequired as e:
+            typer.echo(str(e))
+            raise typer.Exit(1)
 
     typer.echo(result.to_markdown())
     if output_json is not None:

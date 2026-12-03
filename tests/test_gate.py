@@ -334,3 +334,70 @@ def test_markdown_and_dict_carry_the_regression_section():
     payload = result.to_dict()
     assert payload["baseline_run_id"] == baseline_id
     assert payload["regression_results"][0]["passed"] is False
+
+
+def test_judge_gate_warns_when_uncalibrated_and_refuses_when_required(tmp_path):
+    from typer.testing import CliRunner
+
+    from sagwa.cli import app
+    from sagwa.judge.calibration import CalibrationRequired, CalibrationResult, save_calibration_result
+
+    with get_session() as session:
+        run_row = Run(
+            sagwa_git_sha="deadbeef",
+            target_name="stub",
+            model="n/a",
+            dataset_path="golden_sets/example.jsonl",
+            dataset_sha256="0" * 64,
+        )
+        session.add(run_row)
+        session.flush()
+        run_id = run_row.id
+        session.add(
+            _make_result(
+                run_id,
+                "1",
+                {"judge": {"score": 0.9, "prompt_version": "v3-naive"}},
+            )
+        )
+
+    config = {"judge.score": {"op": "gte", "value": 0.6}}
+    cal_dir = tmp_path / "cal"
+
+    with get_session() as session:
+        warned = evaluate_gate(session, run_id, config, calibration_dir=cal_dir)
+    assert warned.passed is True
+    assert warned.warnings and "v3-naive" in warned.warnings[0]
+    assert "⚠️ **Warning:**" in warned.to_markdown()
+
+    with get_session() as session:
+        with pytest.raises(CalibrationRequired):
+            evaluate_gate(
+                session,
+                run_id,
+                config,
+                require_calibrated_judge=True,
+                calibration_dir=cal_dir,
+            )
+
+    save_calibration_result(
+        CalibrationResult("v3-naive", n=200, accuracy=0.88, cohen_kappa=0.76, confusion_matrix={}),
+        directory=cal_dir,
+    )
+    with get_session() as session:
+        clean = evaluate_gate(
+            session,
+            run_id,
+            config,
+            require_calibrated_judge=True,
+            calibration_dir=cal_dir,
+        )
+    assert clean.passed is True and clean.warnings == []
+
+    # CLI --require-calibrated-judge refuses the real calibration dir (kappa 0.66 < 0.70)
+    gate_yaml = _write_config(tmp_path, {"metrics": config})
+    res = CliRunner().invoke(
+        app, ["gate", "--run-id", run_id, "--config", str(gate_yaml), "--require-calibrated-judge"]
+    )
+    assert res.exit_code == 1
+    assert "kappa >= 0.7" in res.output

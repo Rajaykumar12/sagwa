@@ -64,6 +64,7 @@ class GateResult:
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     baseline_run_id: str | None = None
     regression_results: list[MetricGateResult] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -73,12 +74,16 @@ class GateResult:
             "created_at": self.created_at,
             "baseline_run_id": self.baseline_run_id,
             "regression_results": [m.to_dict() for m in self.regression_results],
+            "warnings": list(self.warnings),
         }
 
     def to_markdown(self) -> str:
         """PR-comment-ready summary (FR-24)."""
         status = "✅ PASSED" if self.passed else "❌ FAILED"
-        lines = [f"## Gate result for run `{self.run_id}`: {status}", "", "| metric | op | threshold | observed | passed |", "|---|---|---|---|---|"]
+        lines = [f"## Gate result for run `{self.run_id}`: {status}"]
+        for w in self.warnings:
+            lines.append(f"> ⚠️ **Warning:** {w}")
+        lines.extend(["", "| metric | op | threshold | observed | passed |", "|---|---|---|---|---|"])
         for m in self.metric_results:
             observed = f"{m.observed:.3f}" if m.observed is not None else "n/a"
             lines.append(f"| {m.metric_name} | {m.op} | {m.threshold} | {observed} | {'✅' if m.passed else '❌'} |")
@@ -238,17 +243,69 @@ def evaluate_regression(
     return results
 
 
+def _check_judge_calibration(
+    results: list[Result],
+    config: dict,
+    *,
+    require_calibrated_judge: bool,
+    min_judge_kappa: float,
+    calibration_dir: Path | str,
+) -> list[str]:
+    """Verify calibration when gating on `judge.score` (PRD FR-15).
+
+    Raises `CalibrationRequired` when `require_calibrated_judge` is True;
+    otherwise returns a warning so uncalibrated judges never gate silently.
+    """
+    if "judge.score" not in config:
+        return []
+
+    from sagwa.judge.calibration import CalibrationRequired, require_calibration
+    from sagwa.judge.harness import JUDGE_PROMPT_VERSION
+
+    versions = sorted(
+        {
+            j["prompt_version"]
+            for r in results
+            if r.error is None and isinstance((j := (r.metrics_json or {}).get("judge")), dict)
+            and j.get("prompt_version")
+        }
+    ) or [JUDGE_PROMPT_VERSION]
+
+    warnings: list[str] = []
+    for version in versions:
+        try:
+            require_calibration(version, min_kappa=min_judge_kappa, directory=calibration_dir)
+        except CalibrationRequired as e:
+            if require_calibrated_judge:
+                raise
+            warnings.append(
+                f"{e} Gating on 'judge.score' alongside other metrics with warning only (PRD FR-15)."
+            )
+    return warnings
+
+
 def evaluate_gate(
     session,
     run_id: str,
     config: dict,
     baseline_run_id: str | None = None,
     regression_config: dict | None = None,
+    *,
+    require_calibrated_judge: bool = False,
+    min_judge_kappa: float = 0.70,
+    calibration_dir: Path | str = Path("calibration"),
 ) -> GateResult:
     """Entry point (FR-23). `config` is `load_gate_config()`'s return value:
     `{metric_name: {op, value}}`. With `baseline_run_id`, each configured
     metric is ALSO checked for a significant regression against that run."""
     results = session.query(Result).filter(Result.run_id == run_id).all()
+    warnings = _check_judge_calibration(
+        results,
+        config,
+        require_calibrated_judge=require_calibrated_judge,
+        min_judge_kappa=min_judge_kappa,
+        calibration_dir=calibration_dir,
+    )
 
     metric_results = []
     for metric_name, rule in config.items():
@@ -276,4 +333,5 @@ def evaluate_gate(
         passed=all(m.passed for m in metric_results + regression_results),
         baseline_run_id=baseline_run_id,
         regression_results=regression_results,
+        warnings=warnings,
     )
