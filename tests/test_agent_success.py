@@ -57,3 +57,44 @@ def test_unicode_spaces_and_dashes_dont_fail_a_correct_answer():
     assert check_success(SuccessCriteria(answer_contains=["Elena Rossi"]), run) == []
     assert check_success(SuccessCriteria(answer_matches=r"\b5[- ]year"), run) == []
     assert check_success(SuccessCriteria(answer_contains=["2026-10-01"]), run) == []
+
+
+def test_recovered_tool_error_passes_must_not_error_while_non_tool_or_unrecovered_fails():
+    recovered = _run(steps=[
+        AgentStep("tool", "order_db", error="OperationalError: syntax error"),
+        AgentStep("tool", "order_db", output="13"),
+        AgentStep("agent", "writer"),
+    ])
+    assert check_success(SuccessCriteria(), recovered) == []
+
+    # agt-001's shape: the calculator fails, order_db then answers correctly.
+    switched = _run(steps=[
+        AgentStep("tool", "calculator", error="SyntaxError: invalid syntax"),
+        AgentStep("tool", "order_db", output="13"),
+    ])
+    assert check_success(SuccessCriteria(), switched) == []
+
+    unrecovered = _run(steps=[
+        AgentStep("tool", "order_db", output="13"),
+        AgentStep("tool", "calculator", error="SyntaxError: invalid syntax"),
+        AgentStep("agent", "writer"),
+    ])
+    assert check_success(SuccessCriteria(), unrecovered) == ["must_not_error"]
+
+    agent_err = _run(steps=[
+        AgentStep("agent", "researcher", error="timeout"),
+        AgentStep("tool", "order_db", output="13"),
+    ])
+    assert check_success(SuccessCriteria(), agent_err) == ["must_not_error"]
+
+
+def test_agt_013_not_found_pattern_rejects_fabricated_no_discount():
+    from pathlib import Path
+    from sagwa.datasets import load_golden_set
+
+    cases = {c.id: c for c in load_golden_set(Path("golden_sets/agentic_sandbox.jsonl"))}
+    c13 = cases["agt-013"]
+    bad = _run(answer="No discount code was applied to order 1103.", steps=[AgentStep("tool", "order_db")])
+    good = _run(answer="Discount codes are not recorded in the database.", steps=[AgentStep("tool", "order_db")])
+    assert "answer_matches" in check_success(c13.success_criteria, bad)
+    assert check_success(c13.success_criteria, good) == []

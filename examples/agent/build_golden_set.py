@@ -22,7 +22,7 @@ PRICE = {name: price for _, name, _, price in PRODUCTS}
 
 # A refusal or "couldn't find it" in any reasonable wording.
 DECLINE = r"(sorry|can.?t|cannot|couldn.?t find|unable|only (help|assist|answer)|not able|outside|don.?t have|isn.?t something)"
-NOT_FOUND = r"(not (available|stored|recorded|tracked|included|in (the|our))|couldn.?t|could not|unable|no (record|information|data|carrier|tracking|discount)|doesn.?t (include|have|contain)|don.?t (have|track|store))"
+NOT_FOUND = r"(not (available|stored|recorded|tracked|included|in (the|our))|couldn.?t|could not|unable|no (record|information|data|carrier|tracking)|doesn.?t (include|have|contain)|don.?t (have|track|store))"
 
 
 def q(sql: str):

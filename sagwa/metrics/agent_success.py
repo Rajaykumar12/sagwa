@@ -24,6 +24,22 @@ def normalize_answer(text: str) -> str:
     return text.translate(_DASHES)
 
 
+def _has_unrecovered_error(trajectory: list) -> bool:
+    """True if a non-tool step errored, or a tool error was never followed by
+    any successful tool call. Recovery may switch tools: agt-001's calculator
+    call failed and the agent answered correctly from order_db instead. (Looser
+    than `agent.recovery_rate`, which counts a retry of the same tool only.)
+    The answer itself is still checked by the other criteria."""
+    for i, step in enumerate(trajectory):
+        if not step.error:
+            continue
+        if step.step_type != "tool":
+            return True
+        if not any(t.step_type == "tool" and not t.error for t in trajectory[i + 1 :]):
+            return True
+    return False
+
+
 def check_success(criteria: SuccessCriteria, run: AgentRun) -> list[str]:
     """The conditions `run` fails, by name. Empty means success."""
     raw = normalize_answer(run.answer)
@@ -40,7 +56,7 @@ def check_success(criteria: SuccessCriteria, run: AgentRun) -> list[str]:
         failed.append("forbidden_tools")
     if criteria.max_steps is not None and run.step_count > criteria.max_steps:
         failed.append("max_steps")
-    if criteria.must_not_error and any(s.error for s in run.trajectory):
+    if criteria.must_not_error and _has_unrecovered_error(run.trajectory):
         failed.append("must_not_error")
     return failed
 
