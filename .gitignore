@@ -31,3 +31,4 @@ benchmarks/out/*.log
 
 # Local agent run logs and JSON (examples/agent)
 examples/agent/out/
+examples/crewai_agent/out/

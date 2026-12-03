@@ -103,6 +103,7 @@ sagwa/
 └── _embedding.py         # shared lazy sentence-transformers loader (metrics/reference.py and clustering both use it)
 examples/adapters/       # reference adapter implementations, deliberately outside sagwa/ (see its README)
 examples/agent/          # Brindle Home: a hand-rolled multi-agent reference app (planner, researcher with tools, writer, reviewer) over a seeded fake retailer, plus 4 single-change regression variants; builds golden_sets/agentic_sandbox.jsonl
+examples/crewai_agent/   # the same tools as a crewAI agent, pinned to crewAI 1.15.30 (issue #8560) and 1.15.31 (its fix), each run in its own venv; replays a real framework bug
 └── README.md              # how to plug in any ML project as a target pipeline
 golden_sets/            # versioned golden-set JSONL files: 50-case hotpotqa.jsonl and 30-case cnndm.jsonl (real, from public benchmarks), plus the 3-case example.jsonl and 30-case synthetic demo_synthetic.jsonl fixtures
 benchmarks/             # the public-benchmark targets: build.py (regenerates every golden set + calibration label file from Hugging Face, fixed seed), adapters.py (HotpotV1/V2, CnnDmSummarizer), calibrate.py, per-benchmark gate configs, run_benchmarks.sh
