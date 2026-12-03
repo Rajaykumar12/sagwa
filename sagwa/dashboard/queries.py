@@ -4,6 +4,9 @@ testable without a Streamlit runtime.
 """
 from __future__ import annotations
 
+import math
+from pathlib import Path
+
 from sagwa.clustering import cluster_run
 from sagwa.storage import Result, Run, TraceStep
 
@@ -17,43 +20,78 @@ def _get_metric(result: Result, dotted_path: str):
     return value
 
 
-def metric_trend(session, target_name: str, metric_path: str) -> list[tuple]:
-    """One `(created_at, mean_metric_value)` point per `Run` matching
-    `target_name`, ordered chronologically (FR-26). Runs with no case
-    reporting `metric_path` are excluded, not zeroed."""
+def metric_trend_for_targets(session, target_names: list[str], metric_path: str) -> list[dict]:
+    """One `{run_id, target_name, created_at, value}` point per run of any of
+    `target_names`, chronological (FR-26), so versioned adapters (e.g. HotpotV1
+    + HotpotV2) can share a trend. Runs with no case reporting `metric_path`
+    are excluded, not zeroed; errored cases and NaN are skipped."""
+    if not target_names:
+        return []
     runs = (
         session.query(Run)
-        .filter(Run.target_name == target_name)
+        .filter(Run.target_name.in_(target_names))
         .order_by(Run.created_at)
         .all()
     )
     points = []
     for run in runs:
-        values = [_get_metric(r, metric_path) for r in run.results]
-        values = [float(v) for v in values if v is not None]
+        values = []
+        for r in run.results:
+            if r.error is not None:
+                continue
+            v = _get_metric(r, metric_path)
+            if v is not None and not math.isnan(float(v)):
+                values.append(float(v))
         if values:
-            points.append((run.created_at, sum(values) / len(values)))
+            points.append({
+                "run_id": run.id,
+                "target_name": run.target_name,
+                "created_at": run.created_at,
+                "value": sum(values) / len(values),
+            })
     return points
 
 
-def cost_latency_trend(session, target_name: str) -> list[tuple]:
-    """One `(created_at, mean_cost_usd, mean_latency_ms)` point per `Run`
-    (FR-27). `None` cost/latency values are excluded from their mean
-    rather than treated as 0."""
+def economics_trend_for_targets(session, target_names: list[str]) -> list[dict]:
+    """Chronological mean tokens, cost and latency per run across
+    `target_names` (FR-27). `None` values are excluded from their mean rather
+    than treated as 0; `mean_tokens` keeps free-tier runs (where `cost_usd` is
+    None) charted."""
+    if not target_names:
+        return []
     runs = (
         session.query(Run)
-        .filter(Run.target_name == target_name)
+        .filter(Run.target_name.in_(target_names))
         .order_by(Run.created_at)
         .all()
     )
     points = []
     for run in runs:
+        tokens = [r.tokens for r in run.results if r.tokens is not None and r.error is None]
         costs = [r.cost_usd for r in run.results if r.cost_usd is not None]
         latencies = [r.latency_ms for r in run.results if r.error is None]
-        mean_cost = sum(costs) / len(costs) if costs else None
-        mean_latency = sum(latencies) / len(latencies) if latencies else None
-        points.append((run.created_at, mean_cost, mean_latency))
+        points.append({
+            "run_id": run.id,
+            "target_name": run.target_name,
+            "created_at": run.created_at,
+            "mean_tokens": sum(tokens) / len(tokens) if tokens else None,
+            "mean_cost_usd": sum(costs) / len(costs) if costs else None,
+            "mean_latency_ms": sum(latencies) / len(latencies) if latencies else None,
+        })
     return points
+
+
+def available_gate_configs(
+    search_roots: tuple[Path | str, ...] = (Path("config"), Path("benchmarks")),
+) -> list[Path]:
+    """Discovers `gates*.yaml` files for the dashboard's gate selector."""
+    found: list[Path] = []
+    for root in search_roots:
+        root_path = Path(root)
+        if root_path.is_dir():
+            found.extend(sorted(root_path.glob("gates*.yaml")))
+    default = Path("config/gates.yaml")
+    return sorted(found, key=lambda p: (p != default, str(p)))
 
 
 def run_failure_clusters(session, run_id: str, gates_config: dict):

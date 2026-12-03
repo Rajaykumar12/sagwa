@@ -5,8 +5,9 @@ Launched via `sagwa dashboard` (see `sagwa/cli.py`), or directly with
 """
 import streamlit as st
 
-from sagwa.dashboard.queries import (agentic_runs, case_detail, cost_latency_trend, load_trace, metric_trend,
-                                     run_cases, run_failure_clusters, trace_summary)
+from sagwa.dashboard.queries import (agentic_runs, available_gate_configs, case_detail, economics_trend_for_targets,
+                                     load_trace, metric_trend_for_targets, run_cases, run_failure_clusters,
+                                     trace_summary)
 from sagwa.dashboard.trace_view import render_trace
 from sagwa.gate import load_gate_config
 from sagwa.storage import Run, get_session
@@ -24,39 +25,73 @@ if not target_names:
 overview_tab, traces_tab = st.tabs(["Overview", "Agent traces"])
 
 with overview_tab:
-    target_name = st.selectbox("Target pipeline", target_names)
+    selected_targets = st.multiselect(
+        "Target pipeline(s) (select multiple to compare versions on one trend)",
+        target_names,
+        default=[target_names[0]],
+    )
 
     st.header("Metric trends")
     metric_path = st.text_input("Metric path (dotted, e.g. 'reference.fuzzy_match' or 'judge.score')", "reference.fuzzy_match")
     with get_session() as session:
-        points = metric_trend(session, target_name, metric_path)
+        points = metric_trend_for_targets(session, selected_targets, metric_path)
     if points:
-        st.line_chart({"created_at": [p[0] for p in points], metric_path: [p[1] for p in points]}, x="created_at", y=metric_path)
-    else:
-        st.write(f"No runs of '{target_name}' have any case reporting '{metric_path}'.")
-
-    st.header("Cost & latency trends")
-    with get_session() as session:
-        cl_points = cost_latency_trend(session, target_name)
-    if cl_points:
         st.line_chart(
             {
-                "created_at": [p[0] for p in cl_points],
-                "mean_cost_usd": [p[1] for p in cl_points],
-                "mean_latency_ms": [p[2] for p in cl_points],
+                "created_at": [p["created_at"] for p in points],
+                metric_path: [p["value"] for p in points],
+                "target": [p["target_name"] for p in points],
             },
             x="created_at",
+            y=metric_path,
+            color="target" if len(selected_targets) > 1 else None,
         )
+    else:
+        st.write(f"No runs of {selected_targets or ['(none)']} have any case reporting '{metric_path}'.")
+
+    st.header("Tokens, cost & latency trends")
+    with get_session() as session:
+        econ_points = economics_trend_for_targets(session, selected_targets)
+    if econ_points:
+        has_cost = any(p["mean_cost_usd"] is not None for p in econ_points)
+        has_tokens = any(p["mean_tokens"] is not None for p in econ_points)
+        series = ["mean_latency_ms"] + (["mean_tokens"] if has_tokens else []) + (["mean_cost_usd"] if has_cost else [])
+        if len(selected_targets) > 1:
+            # `color=` groups by target only with a single y column, so each
+            # measure gets its own chart with one line per target.
+            for key in series:
+                st.line_chart(
+                    {
+                        "created_at": [p["created_at"] for p in econ_points],
+                        key: [p[key] for p in econ_points],
+                        "target": [p["target_name"] for p in econ_points],
+                    },
+                    x="created_at",
+                    y=key,
+                    color="target",
+                )
+        else:
+            chart_data: dict[str, list] = {"created_at": [p["created_at"] for p in econ_points]}
+            for key in series:
+                chart_data[key] = [p[key] for p in econ_points]
+            st.line_chart(chart_data, x="created_at")
 
     st.header("Failure clusters")
     with get_session() as session:
-        run_ids = [
-            r.id
-            for r in session.query(Run).filter(Run.target_name == target_name).order_by(Run.created_at.desc()).all()
-        ]
-    if run_ids:
-        run_id = st.selectbox("Run", run_ids)
-        gates = load_gate_config() if st.checkbox("Use config/gates.yaml thresholds", value=True) else {}
+        runs_for_clusters = (
+            session.query(Run)
+            .filter(Run.target_name.in_(selected_targets))
+            .order_by(Run.created_at.desc())
+            .all()
+            if selected_targets
+            else []
+        )
+        run_options = [(r.id, f"{r.target_name} · {r.id[:8]} · {r.created_at:%Y-%m-%d %H:%M}") for r in runs_for_clusters]
+    if run_options:
+        run_id, _ = st.selectbox("Run", run_options, format_func=lambda opt: opt[1])
+        gate_paths = [str(p) for p in available_gate_configs()]
+        gate_choice = st.selectbox("Gate config (pass/fail definition)", gate_paths + ["(none)"])
+        gates = load_gate_config(gate_choice) if gate_choice != "(none)" else {}
         with get_session() as session:
             clusters = run_failure_clusters(session, run_id, gates)
 
