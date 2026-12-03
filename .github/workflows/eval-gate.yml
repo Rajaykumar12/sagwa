@@ -16,6 +16,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -32,3 +33,23 @@ jobs:
           target: benchmarks.offline:LeadSummarizer
           dataset: golden_sets/cnndm.jsonl
           gates-config: config/gates.ci.yaml
+
+  # Optional live agentic gate (docs/AGENTIC_PRD.md Phase 3): runs only on
+  # manual dispatch or when repository variable SAGWA_LIVE_CI == 'true' and
+  # GROQ_API_KEY secret is configured, to avoid burning free-tier daily quota
+  # on every PR. Its own baseline-name keeps it from uploading over, or
+  # gating against, the summarizer job's baseline in the same workflow run.
+  agent-gate:
+    if: github.event_name == 'workflow_dispatch' || vars.SAGWA_LIVE_CI == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./
+        with:
+          target: examples.agent.adapter:BrindleAgentV1
+          dataset: golden_sets/agentic_sandbox.jsonl
+          gates-config: config/gates.agentic.yaml
+          concurrency: "1"
+          baseline-name: sagwa-agent-baseline
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

@@ -18,7 +18,7 @@ author: "Rajay Kumar"
 #             GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
 #
 # How the baseline works: a push to the default branch uploads its run database
-# as the `sagwa-baseline` artifact; a pull_request downloads the most recent one
+# as the `sagwa-baseline` artifact (see `baseline-name`); a pull_request downloads the most recent one
 # and gates against it. The SQLite file IS the baseline store — no service to
 # run, no schema to migrate anywhere else (see docs/adr/0004). Teams wanting
 # shared history point DATABASE_URL at Postgres instead and skip the artifacts.
@@ -45,6 +45,10 @@ inputs:
     description: "Max concurrent adapter calls"
     required: false
     default: "5"
+  baseline-name:
+    description: "Artifact name for the default branch's baseline. Give each job that uses this action in one workflow its own name, or their baselines collide"
+    required: false
+    default: "sagwa-baseline"
   comment-on-pr:
     description: "Post the gate + diff as a PR comment"
     required: false
@@ -88,6 +92,7 @@ runs:
       continue-on-error: true
       env:
         GH_TOKEN: ${{ github.token }}
+        BASELINE_NAME: ${{ inputs.baseline-name }}
       run: |
         # download-artifact needs a NUMERIC run id to reach another workflow
         # run, so find the newest default-branch run that actually published a
@@ -97,20 +102,20 @@ runs:
         for id in $(gh run list --repo "$GITHUB_REPOSITORY" --branch "$DEFAULT_BRANCH" \
                       --status success --limit 20 --json databaseId --jq '.[].databaseId'); do
           if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" \
-               --jq '.artifacts[].name' | grep -qx sagwa-baseline; then
+               --jq '.artifacts[].name' | grep -qxF "$BASELINE_NAME"; then
             RUN_ID="$id"; break
           fi
         done
         if [ -z "$RUN_ID" ]; then
-          echo "No sagwa-baseline artifact on $DEFAULT_BRANCH (first run ever, or older than the 90-day retention)."
+          echo "No $BASELINE_NAME artifact on $DEFAULT_BRANCH (first run ever, or older than the 90-day retention)."
           echo "Gating on absolute thresholds only."
           exit 0
         fi
         echo "Baseline from workflow run $RUN_ID"
         # Into a scratch dir, then moved: a stale sagwa.db in the workspace must
         # never block the download (the failure mode described above).
-        if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name sagwa-baseline --dir "$RUNNER_TEMP/sagwa-baseline"; then
-          echo "::warning::Could not download the sagwa-baseline artifact from run $RUN_ID; gating on absolute thresholds only."
+        if ! gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$BASELINE_NAME" --dir "$RUNNER_TEMP/sagwa-baseline"; then
+          echo "::warning::Could not download the $BASELINE_NAME artifact from run $RUN_ID; gating on absolute thresholds only."
           exit 0
         fi
         mv -f "$RUNNER_TEMP/sagwa-baseline/sagwa.db" "$RUNNER_TEMP/sagwa-baseline/baseline_run_id.txt" .
@@ -175,6 +180,11 @@ runs:
           const fs = require('fs');
           const gate = JSON.parse(fs.readFileSync('gate_result.json', 'utf8'));
           let body = `## Sagwa eval: ${gate.passed ? '✅ PASSED' : '❌ FAILED'}\n\n`;
+          // e.g. an uncalibrated judge.score: the gate still ran, but readers must see why to doubt it.
+          for (const w of gate.warnings || []) {
+            body += `> ⚠️ **Warning:** ${w}\n`;
+          }
+          if ((gate.warnings || []).length) body += '\n';
           body += '| metric | op | threshold | observed | passed |\n|---|---|---|---|---|\n';
           for (const m of gate.metric_results) {
             const observed = m.observed !== null ? m.observed.toFixed(3) : 'n/a';
@@ -219,7 +229,7 @@ runs:
       if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
       uses: actions/upload-artifact@v4
       with:
-        name: sagwa-baseline
+        name: ${{ inputs.baseline-name }}
         path: |
           sagwa.db
           baseline_run_id.txt
