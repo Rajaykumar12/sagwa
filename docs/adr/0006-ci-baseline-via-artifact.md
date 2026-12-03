@@ -33,3 +33,7 @@ Supporting decisions made alongside it:
 - **Postgres remains the answer for shared, permanent history** — point `DATABASE_URL` at it and ignore the artifacts ([ADR-0004](./0004-sqlite-default-defer-postgres.md) keeps the schema database-agnostic precisely for this).
 - **Artifacts are readable by anyone who can read the repo's Actions.** The database contains golden-set inputs and pipeline outputs, so a team whose golden set is sensitive should use the Postgres path instead. Worth stating plainly rather than discovering later.
 - **MCP is deferred.** It was considered as the "make Sagwa usable elsewhere" step and rejected for now: it would be another way to reach the same `run`/`diff`/`gate` functions, with no named client, while the thing actually blocking adoption was the missing baseline. Revisit once teams use Sagwa in CI.
+
+## Update (2026-12-03)
+
+The artifact name is the action's `baseline-name` input, default `sagwa-baseline`. Two jobs in one workflow that both use the action must pass different names: with one shared name, the second upload in a default-branch run fails, and a PR's jobs gate against whichever pipeline published it. This repo's optional `agent-gate` job uses `sagwa-agent-baseline`.

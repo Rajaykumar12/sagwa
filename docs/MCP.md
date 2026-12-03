@@ -45,7 +45,7 @@ claude mcp add sagwa --env DATABASE_URL=sqlite:///$PWD/sagwa.db -- $PWD/.venv/bi
 | `run_evaluation(target, dataset, concurrency=2)` | `sagwa run` | `run_id`, `cases`, `errored`. Calls the target, so it can take minutes and spend tokens |
 | `get_run(run_id)` | — | Target, model, dataset, prompt versions, status, case and error counts, agent successes |
 | `compare_runs(baseline_run_id, candidate_run_id, gates_config)` | `sagwa diff` | Per-metric deltas with significance, per-tag deltas, flipped cases, most affected tag, and the CLI table as `table` |
-| `check_gate(run_id, gates_config, baseline_run_id=None)` | `sagwa gate` | `passed`, each threshold, and each regression against the baseline |
+| `check_gate(run_id, gates_config, baseline_run_id=None, require_calibrated_judge=False)` | `sagwa gate` | `passed`, each threshold, each regression against the baseline, and `warnings` (e.g. an uncalibrated `judge.score`); with `require_calibrated_judge` an uncalibrated judge is a tool error |
 | `inspect_failure(run_id, case_id)` | dashboard drill-down | Input, output, context, error, every metric with the judge's rationale, and a trajectory roll-up |
 | `get_trace(run_id, case_id)` | dashboard trace view | An agent case's steps: type, name, input, output, latency, tokens, error, tool arguments |
 | `cluster_failures(run_id, gates_config, min_cluster_size=3)` | `sagwa cluster` | Failing cases grouped by similarity, with labels |
