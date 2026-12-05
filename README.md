@@ -30,6 +30,26 @@ On HotpotQA, a plausible cost-cutting change (retrieve 1 paragraph instead of 3,
 
 The same run shows why one metric is not enough: the LLM judge scored the *worse* version **0.22 higher**, rewarding fluent, ungrounded answers. Reference metrics, RAGAS and the judge disagreed in direction, so Sagwa gates on several at once.
 
+### On a real agent framework: crewAI issue #8560
+
+To check Sagwa on a popular open-source framework rather than its own reference agent, it replayed a real, since-fixed crewAI bug ([#8560](https://github.com/crewAIInc/crewAI/issues/8560)). In crewAI 1.15.30, an agent with custom prompt templates and native tool calling gets its task twice, plus instructions for a text-based tool-use format it isn't using. 1.15.31 fixed it, and that fix is the only change to the prompt code between the two releases.
+
+The same agent (`examples/crewai_agent/`: four support tools, `gpt-oss-20b` on Groq) answered all 41 agentic cases on each version, with nothing else changed:
+
+| Metric (per case) | 1.15.30 (bug) | 1.15.31 (fix) | Sagwa's verdict |
+|---|---|---|---|
+| task success | 0.85 | 0.875 | −0.025, **not significant** |
+| tokens | 1,985 | 1,527 | **+30%, significant**; higher on 39 of 40 paired cases |
+| steps | 2.60 | 2.33 | **+0.275, significant** |
+| tool calls | 1.60 | 1.33 | **+0.275, significant** |
+| latency | 9.6 s | 5.8 s | **+3.8 s, significant** (runs on different nights, so partly Groq load) |
+
+- **The bug cost money, not correctness.** The model ignored the stray instructions and called tools normally, so answers didn't get worse; it paid for the duplicated prompt (a steady 100–125 tokens even on tool-free questions) and made extra tool calls on multi-step ones (one question: 6 steps against 3, 5.5K tokens against 2K). Sagwa reported both halves: the cost as significant, the success change as noise.
+- **The CI gate blocks the buggy version.** `sagwa gate --baseline`, with the fixed version as the baseline, fails 1.15.30 on two significant regressions: steps and per-case tokens. That's the check a PR downgrading crewAI would hit.
+- **Root cause didn't blame the version** for any failure the two versions share.
+
+**Limits of this evidence:** the bug was already known and chosen for the replay, so this shows Sagwa *measuring* a real regression, not discovering one. It's one model, on a golden set and tools written for Sagwa, with the agent configured to take the buggy path. A model that followed the stray instructions could also lose correctness, and this run can't show that. The replay also exposed two gaps in Sagwa, both fixed: crewAI stopping a looping agent was recorded as a crash, and the agent gate couldn't see a token regression. To reproduce, see the docstring in `examples/crewai_agent/adapter.py`.
+
 ## Quickstart
 
 ```bash
@@ -185,7 +205,7 @@ A practical split: a small, fast golden set on every PR, the full set nightly or
 - **This repo's own CI gates an offline pipeline**: Lead-3 summarization on CNN/DailyMail (`benchmarks/offline.py`), on reference and safety metrics only (`config/gates.ci.yaml`), so it needs no API key. A one-line Lead-3→Lead-1 PR passed every absolute threshold and was blocked by the baseline comparison ([#2](https://github.com/Rajaykumar12/sagwa/pull/2)); a no-op PR passed ([#1](https://github.com/Rajaykumar12/sagwa/pull/1)). CI does not gate an LLM target, because that needs a key and a token budget per PR.
 - **Clustering and dashboard are provisional:** `min_cluster_size` is untuned at real scale. The dashboard supports multi-target trend comparison, token trends alongside cost/latency, and gate-config selection in failure clusters; with `v3-naive` the stored judge rationale is usually just the numeric score.
 - **Free API tiers limit throughput** to roughly one 50-case RAG run per model per day. `benchmarks/run_benchmarks.sh` deletes its database first.
-- **Agent features are newer and less proven than the core.** They are tested, and verified on stored runs of the reference agent: the lossy-handoff variant above, and a thin-planner variant that `rootcause` correctly did *not* blame (its one failure also failed in the baseline). Run live on 2026-11-25: a renamed-tools variant regressed weakly (8/8 → 6/8, root cause TOOL_SELECTION); a no-retry-cap variant didn't loop at all, because the model gives up on a failing tool by itself; and `sagwa improve` ran the full loop and rejected every candidate, since none was a significant improvement on 6–8 cases. Small subsets mean these are mechanism checks, not effect sizes. Replayed on a real framework: crewAI issue #8560 (fixed in 1.15.31), all 41 cases on each version. Task success didn't move (−0.025, not significant), but the buggy 1.15.30 used 30% more tokens (higher on 39 of 40 paired cases) and more steps, both significant, and `sagwa gate --baseline` blocks it on both regressions. On the full 41-case golden set the baseline agent scores 34/41 and passes the agent gate profile (`config/gates.agentic.yaml`) on every threshold. Re-graded offline after two grading fixes (a recovered tool error no longer fails `must_not_error`; the not-found pattern no longer accepts an invented "no discount code"), it is still 34/41: `agt-001` now passes and `agt-013` now fails.
+- **Agent features are newer and less proven than the core.** They are tested, and verified on stored runs of the reference agent: the lossy-handoff variant above, and a thin-planner variant that `rootcause` correctly did *not* blame (its one failure also failed in the baseline). Run live on 2026-11-25: a renamed-tools variant regressed weakly (8/8 → 6/8, root cause TOOL_SELECTION); a no-retry-cap variant didn't loop at all, because the model gives up on a failing tool by itself; and `sagwa improve` ran the full loop and rejected every candidate, since none was a significant improvement on 6–8 cases. Small subsets mean these are mechanism checks, not effect sizes. On a real framework (crewAI #8560, above) the evidence is one known bug on one model; a correctness regression on a real framework is still untested. On the full 41-case golden set the baseline agent scores 34/41 and passes the agent gate profile (`config/gates.agentic.yaml`) on every threshold. Re-graded offline after two grading fixes (a recovered tool error no longer fails `must_not_error`; the not-found pattern no longer accepts an invented "no discount code"), it is still 34/41: `agt-001` now passes and `agt-013` now fails.
 - **External tracing is deferred:** Sagwa stores its own agent steps; `results.trace_id` is reserved for a tracer such as Langfuse ([ADR-0010](docs/adr/0010-agent-trace-model.md)).
 
 Storage is SQLite by default; the schema is database-agnostic, so Postgres is a config change.
