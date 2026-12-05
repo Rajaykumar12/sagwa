@@ -39,6 +39,14 @@ metrics:
   tokens.per_success:
     op: lte
     value: 6000
+  # Per-case tokens, so a baseline comparison gets a significance test:
+  # tokens.per_success is run-level and untested, which let crewAI #8560's
+  # +30% token regression (significant in `sagwa diff`) pass the gate. Also a
+  # per-case ceiling: above the worst normal case seen (Brindle 7.3K, crewAI
+  # 3.0K), below a runaway (crewAI 1.15.30's 20-step agt-006, 22.8K).
+  agent.tokens:
+    op: lte
+    value: 10000
 
 regression:
   tolerance: 0.02
