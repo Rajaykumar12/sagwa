@@ -108,15 +108,25 @@ def run(question: str) -> dict:
     agent = _agent(_tools(steps))
     task = Task(description=question, expected_output="A short, accurate answer to the customer's question.",
                 agent=agent)
+    from crewai.tools.tool_failure import ToolExecutionFailedError
+
+    crew = Crew(agents=[agent], tasks=[task], verbose=False)
     started = time.monotonic()
-    out = Crew(agents=[agent], tasks=[task], verbose=False).kickoff()
+    answer, error = "", None
+    try:
+        answer = crew.kickoff().raw
+    except ToolExecutionFailedError as e:
+        # crewAI stopped the agent itself: its repeated-call guard, or a tool
+        # failure under a RAISE policy. That is the agent's behaviour, so it is
+        # a failed case with the steps it took, not a harness error. Provider
+        # errors (auth, rate limits) aren't caught and still error the case.
+        error = f"{type(e).__name__}: {e}"
     latency = int((time.monotonic() - started) * 1000)
-    usage = getattr(out, "token_usage", None)
-    tokens = getattr(usage, "total_tokens", None) or None
-    agent_step = {"step_type": "agent", "name": "support_agent", "input": question, "output": out.raw,
-                  "latency_ms": latency, "tokens": tokens,
+    tokens = crew.calculate_usage_metrics().total_tokens or None
+    agent_step = {"step_type": "agent", "name": "support_agent", "input": question, "output": answer,
+                  "latency_ms": latency, "tokens": tokens, "error": error,
                   "metadata": {"model": MODEL, "crewai_version": __version__}}
-    return {"answer": out.raw, "tokens": tokens, "latency_ms": latency, "steps": [agent_step, *steps]}
+    return {"answer": answer, "tokens": tokens, "latency_ms": latency, "steps": [agent_step, *steps]}
 
 
 if __name__ == "__main__":

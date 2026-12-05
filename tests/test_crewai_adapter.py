@@ -45,3 +45,29 @@ def test_a_missing_venv_is_named(tmp_path, monkeypatch):
     monkeypatch.setenv("SAGWA_CREWAI_VENVS", str(tmp_path))
     with pytest.raises(FileNotFoundError, match="crewAI 1.15.30"):
         CrewAI_1_15_30()
+
+
+def test_a_crewai_loop_abort_is_a_failed_looping_case_not_an_error(tmp_path, monkeypatch):
+    """agt-006 on crewAI 1.15.31: the same order_db call 5 times, then crewAI's
+    repeated-call guard stops the agent. The worker returns that trajectory, so
+    Sagwa sees a failed case with a loop instead of an errored one."""
+    from pathlib import Path
+
+    from sagwa.datasets import load_golden_set
+    from sagwa.metrics.agent_success import check_success
+    from sagwa.metrics.agent_trajectory import compute_trajectory_metrics
+    from sagwa.rootcause import diagnose_case
+
+    call = {"step_type": "tool", "name": "order_db", "input": '{"sql": "SELECT 1"}', "output": "1"}
+    result = {"answer": "", "tokens": 4000, "latency_ms": 9000, "steps": [
+        {"step_type": "agent", "name": "support_agent",
+         "error": "ToolExecutionFailedError: called order_db with the same arguments 5 times"},
+        *[dict(call) for _ in range(5)],
+    ]}
+    monkeypatch.setenv("SAGWA_CREWAI_VENVS", str(_fake_venv(tmp_path, f"echo 'SAGWA_RESULT {json.dumps(result)}'\n")))
+    run = CrewAI_1_15_30().run("How many Cast Iron Skillets have been sold, not counting cancelled orders?")
+
+    case = {c.id: c for c in load_golden_set(Path("golden_sets/agentic_sandbox.jsonl"))}["agt-006"]
+    assert "must_not_error" in check_success(case.success_criteria, run)
+    assert compute_trajectory_metrics(run, case.expected_tools)["loop_rate"] == pytest.approx(3 / 5)
+    assert diagnose_case(case, run).category == "INFINITE_RETRY"
